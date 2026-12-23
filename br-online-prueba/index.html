@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en-us">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+    <!-- Viewport fijo: evita zoom/scroll del navegador en celulares -->
+    <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, user-scalable=no, shrink-to-fit=yes">
+    <title>Ready Dash</title>
+    <link rel="shortcut icon" href="TemplateData/favicon.ico">
+    <style>
+      /* Fondo negro y sin scroll: el juego es lo unico visible */
+      html, body {
+        margin: 0;
+        padding: 0;
+        background: #000;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+
+      /* Contenedor centrado que SIEMPRE mantiene proporcion 9:16 (celular vertical).
+         Ocupa toda la altura disponible; si la ventana es mas angosta que eso,
+         se ajusta al ancho. En PC queda con barras negras a los lados (letterbox). */
+      #unity-container {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        aspect-ratio: 9 / 16;
+        height: 100%;
+        max-width: 100%;
+        max-height: 100%;
+      }
+
+      /* El canvas llena el contenedor; Unity ajusta la resolucion interna al tamano DOM */
+      #unity-canvas {
+        width: 100%;
+        height: 100%;
+        background: #231F20;
+        display: block;
+      }
+
+      /* Barra de carga centrada sobre el canvas */
+      #unity-loading-bar {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        display: none;
+      }
+      #unity-progress-bar-empty {
+        width: 141px;
+        height: 18px;
+        margin-top: 10px;
+        background: url('TemplateData/progress-bar-empty-dark.png') no-repeat center;
+      }
+      #unity-progress-bar-full {
+        width: 0%;
+        height: 18px;
+        background: url('TemplateData/progress-bar-full-dark.png') no-repeat center;
+      }
+
+      /* Avisos de Unity (errores/warnings) sobre el canvas */
+      #unity-warning {
+        position: absolute;
+        left: 50%;
+        top: 5%;
+        transform: translate(-50%);
+        background: white;
+        padding: 10px;
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="unity-container">
+      <!-- width/height del atributo son solo iniciales; el CSS manda el tamano real -->
+      <canvas id="unity-canvas" width=540 height=960 tabindex="-1"></canvas>
+      <div id="unity-loading-bar">
+        <div id="unity-progress-bar-empty">
+          <div id="unity-progress-bar-full"></div>
+        </div>
+      </div>
+      <div id="unity-warning"> </div>
+    </div>
+    <script>
+      var canvas = document.querySelector("#unity-canvas");
+
+      // Muestra errores/warnings de Unity de forma visible en vez de fallar en silencio
+      function unityShowBanner(msg, type) {
+        var warningBanner = document.querySelector("#unity-warning");
+        function updateBannerVisibility() {
+          warningBanner.style.display = warningBanner.children.length ? 'block' : 'none';
+        }
+        var div = document.createElement('div');
+        div.innerHTML = msg;
+        warningBanner.appendChild(div);
+        if (type == 'error') div.style = 'background: red; padding: 10px;';
+        else {
+          if (type == 'warning') div.style = 'background: yellow; padding: 10px;';
+          setTimeout(function() {
+            warningBanner.removeChild(div);
+            updateBannerVisibility();
+          }, 5000);
+        }
+        updateBannerVisibility();
+      }
+
+      var buildUrl = "Build";
+      var loaderUrl = buildUrl + "/RDY_BR_online.loader.js";
+      var config = {
+        arguments: [],
+        dataUrl: buildUrl + "/RDY_BR_online.data.unityweb",
+        frameworkUrl: buildUrl + "/RDY_BR_online.framework.js.unityweb",
+        codeUrl: buildUrl + "/RDY_BR_online.wasm.unityweb",
+        streamingAssetsUrl: "StreamingAssets",
+        companyName: "Joseph",
+        productName: "Ready Dash",
+        productVersion: "0.7",
+        showBanner: unityShowBanner,
+      };
+
+      document.querySelector("#unity-loading-bar").style.display = "block";
+
+      var script = document.createElement("script");
+      script.src = loaderUrl;
+      script.onload = () => {
+        createUnityInstance(canvas, config, (progress) => {
+          document.querySelector("#unity-progress-bar-full").style.width = 100 * progress + "%";
+        }).then((unityInstance) => {
+          document.querySelector("#unity-loading-bar").style.display = "none";
+        }).catch((message) => {
+          // Error fatal de carga: se muestra al usuario, no se oculta
+          alert(message);
+        });
+      };
+
+      // Ready Dash migration (2026-12-22): Unity keeps the save in IndexedDB under
+      // "/idbfs/<md5 of origin + folder, no trailing slash>", so moving from /one-way-build/
+      // to /ready-dash/ would lose coins, runners, name and uuid. Same origin (github.io), so
+      // we copy the old entry before Unity mounts its file system. Never overwrites a save.
+      // DON'T change the keys: md5("https://alejandrozumbado.github.io/one-way-build") and
+      // md5("https://alejandrozumbado.github.io/ready-dash"). On any other host they match
+      // nothing and the copy is a no-op.
+      var OLD_SAVE_KEY = "/idbfs/c603b9c5e8c0ec9219bafb56e0eac746";
+      var NEW_SAVE_KEY = "/idbfs/6df0e33173dff9a35a0f5a542d6d1fdb";
+
+      function idbRequest(q) {
+        return new Promise(function (resolve, reject) {
+          q.onsuccess = function () { resolve(q.result); };
+          q.onerror = function () { reject(q.error); };
+        });
+      }
+
+      async function migrateSave(oldKey, newKey) {
+        // Without databases() we can't tell if the old save exists; open() would create an
+        // empty "/idbfs" that breaks Unity's first mount, so skip (the game still loads).
+        if (!indexedDB.databases) return "no databases()";
+        if (!(await indexedDB.databases()).some(function (d) { return d.name === "/idbfs"; })) return "no db";
+        var db = await idbRequest(indexedDB.open("/idbfs"));
+        try {
+          if (!db.objectStoreNames.contains("FILE_DATA")) return "no store";
+          var st = db.transaction("FILE_DATA", "readwrite").objectStore("FILE_DATA");
+          var dir = await idbRequest(st.get(oldKey));
+          var prefs = await idbRequest(st.get(oldKey + "/PlayerPrefs"));
+          if (!prefs || await idbRequest(st.get(newKey + "/PlayerPrefs"))) return "nothing to do";
+          st.put(dir, newKey);
+          st.put(prefs, newKey + "/PlayerPrefs");
+          await new Promise(function (resolve, reject) {
+            st.transaction.oncomplete = resolve;
+            st.transaction.onerror = function () { reject(st.transaction.error); };
+          });
+          return "copied";
+        } finally {
+          db.close();
+        }
+      }
+
+      // Any failure (private mode, blocked storage, slow IndexedDB) is logged and the game
+      // loads anyway: losing the copy is better than a page that never starts.
+      function withTimeout(p, ms) {
+        return Promise.race([p, new Promise(function (resolve) { setTimeout(function () { resolve("timeout"); }, ms); })]);
+      }
+      withTimeout(migrateSave(OLD_SAVE_KEY, NEW_SAVE_KEY), 3000)
+        .then(function (r) { console.log("Save migration: " + r); })
+        .catch(function (e) { console.warn("Save migration failed, game loads anyway:", e); })
+        .then(function () { document.body.appendChild(script); });
+    </script>
+  </body>
+</html>
